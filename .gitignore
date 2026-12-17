@@ -1,0 +1,8 @@
+.tools/
+target/
+*.wixobj
+*.wixpdb
+*.o
+*.wav
+*.part
+.env
