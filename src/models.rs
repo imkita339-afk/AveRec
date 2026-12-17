@@ -2,6 +2,7 @@ use super::*;
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
+const FULL_MIRROR:&str="https://huggingface.co/csukuangfj/vosk-models/resolve/0f8c7eea006dc9fe0affb33abfa3fee5934e2df4/asr/ru";
 const PRIMARY: &str = "https://alphacephei.com/vosk/models";
 const BACKUP: &str = "https://raw.githubusercontent.com/imkita339-afk/AveRec/models-v1";
 
@@ -41,6 +42,7 @@ fn valid_zip(i: usize, path: &Path) -> Res<bool> {
     }
     let mut input = fs::File::open(path)?;
     let signature = match i {
+        1 => "00eb9e5ed8230492da1acf702cd3548e1282256a5fdde8f188253e77217e9429",
         0 => "961d5ff98a17f4aa6de69864d0aa71fa5bac682301d2b5d17a3f24c5c99a46d4",
         SPK => "a74d8f51144484813e16af689bb0f916b7a111e2347f467c4933c1166097b5a7",
         _ => {
@@ -80,7 +82,7 @@ fn transfer(
         "--speed-limit",
         "1024",
         "--speed-time",
-        "20",
+        if i == 1 { "65" } else { "20" },
     ]);
     if resume {
         curl.args(["-C", "-"]);
@@ -116,7 +118,7 @@ fn transfer(
             return Ok(());
         }
         let bytes = fs::metadata(part).map(|m| m.len()).unwrap_or_default();
-        let prefix = if base == BACKUP {
+        let prefix = if base != PRIMARY {
             "Зеркало"
         } else {
             title
@@ -132,24 +134,9 @@ fn acquire(i: usize, part: &Path, urls: &[&str], tx: &Sender<Event>, stop: &Atom
     if valid_zip(i, part)? {
         return Ok(());
     }
-    let source = local_archive(i);
-    if source.is_file() {
-        let _ = tx.send(Event::Progress("Проверка ZIP…".into()));
-        if !valid_zip(i, &source)? {
-            return Err(format!(
-                "Повреждён {}.zip в «Моих записях». Замените архив или переместите его из папки.",
-                MODELS[i].0
-            )
-            .into());
-        }
-        fs::copy(source, part)?;
-        if valid_zip(i, part)? {
-            return Ok(());
-        }
-        return Err("Не удалось скопировать архив".into());
-    }
     let mut errors = vec![];
     for &url in urls {
+        let mut retries = 0;
         let mut resume = part
             .metadata()
             .is_ok_and(|m| m.len() > 0 && m.len() < MODELS[i].3);
@@ -174,6 +161,17 @@ fn acquire(i: usize, part: &Path, urls: &[&str], tx: &Sender<Event>, stop: &Atom
                 }
                 Err(e) => {
                     let reason = e.to_string();
+                    if i == 1
+                        && retries < 2
+                        && (reason.contains("(28)") || reason.contains("(18)"))
+                        && part
+                            .metadata()
+                            .is_ok_and(|m| m.len() > 0 && m.len() < MODELS[i].3)
+                    {
+                        retries += 1;
+                        resume = true;
+                        continue;
+                    }
                     let retry = resume
                         && (reason.contains("(33)")
                             || reason.contains("(22)")
@@ -198,6 +196,8 @@ fn acquire(i: usize, part: &Path, urls: &[&str], tx: &Sender<Event>, stop: &Atom
 pub fn download(i: usize, tx: &Sender<Event>, stop: &AtomicBool) -> Res<()> {
     let urls: &[&str] = if matches!(i, 0 | SPK) {
         &[PRIMARY, BACKUP]
+    } else if i == 1 {
+        &[PRIMARY, FULL_MIRROR]
     } else {
         &[PRIMARY]
     };
@@ -211,7 +211,39 @@ fn install(i: usize, urls: &[&str], tx: &Sender<Event>, stop: &AtomicBool) -> Re
     fs::create_dir_all(&dir)?;
     let name = MODELS[i].0;
     let part = dir.join(format!("{name}.part"));
+    let local = local_archive(i);
+    if local.is_file() {
+        return install_zip(i, &local, tx, stop);
+    }
     acquire(i, &part, urls, tx, stop)?;
+    unpack(i, &part, tx, stop)?;
+    let _ = fs::remove_file(part);
+    Ok(())
+}
+pub fn install_zip(i: usize, source: &Path, tx: &Sender<Event>, stop: &AtomicBool) -> Res<()> {
+    if installed(i) {
+        return Ok(());
+    }
+    fs::create_dir_all(models())?;
+    let _ = tx.send(Event::Progress("Проверка ZIP…".into()));
+    // Keep the verified file locked against modification until extraction finishes.
+    use std::os::windows::fs::OpenOptionsExt;
+    let _guard = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(source)?;
+    if !valid_zip(i, source)? {
+        return Err(format!(
+            "Выберите целый архив {}.zip для модели «{}».",
+            MODELS[i].0, MODELS[i].1
+        )
+        .into());
+    }
+    unpack(i, source, tx, stop)
+}
+fn unpack(i: usize, source: &Path, tx: &Sender<Event>, stop: &AtomicBool) -> Res<()> {
+    let dir = models();
+    let name = MODELS[i].0;
     if cancelled(stop) {
         return Err("Загрузка отменена".into());
     }
@@ -225,7 +257,8 @@ fn install(i: usize, urls: &[&str], tx: &Sender<Event>, stop: &AtomicBool) -> Re
     if !system("tar.exe")
         .current_dir(&dir)
         .arg("-xf")
-        .arg(part.file_name().unwrap())
+        .arg("-")
+        .stdin(fs::File::open(source)?)
         .arg("-C")
         .arg(stage.file_name().unwrap())
         .status()?
@@ -240,7 +273,6 @@ fn install(i: usize, urls: &[&str], tx: &Sender<Event>, stop: &AtomicBool) -> Re
     }
     fs::rename(stage.join(name), target)?;
     let _ = fs::remove_dir(stage);
-    let _ = fs::remove_file(part);
     Ok(())
 }
 #[cfg(test)]
@@ -296,4 +328,43 @@ mod tests {
         }
         Ok(())
     }
+}
+
+pub fn pick_zip(i: usize) -> Res<Option<PathBuf>> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::UI::{Controls::Dialogs::*, Input::KeyboardAndMouse::GetActiveWindow};
+    let mut path = vec![0u16; 32768];
+    let filter: Vec<u16> = "Архив модели (*.zip)\0*.zip\0\0".encode_utf16().collect();
+    let title: Vec<u16> = format!("Выберите {}.zip\0", MODELS[i].0)
+        .encode_utf16()
+        .collect();
+    let mut dlg: OPENFILENAMEW = unsafe { std::mem::zeroed() };
+    dlg.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+    dlg.hwndOwner = unsafe { GetActiveWindow() };
+    dlg.lpstrTitle = title.as_ptr();
+    dlg.lpstrFilter = filter.as_ptr();
+    dlg.lpstrFile = path.as_mut_ptr();
+    dlg.nMaxFile = path.len() as u32;
+    dlg.Flags = OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+    if unsafe { GetOpenFileNameW(&mut dlg) } == 0 {
+        let error = unsafe { CommDlgExtendedError() };
+        if error != 0 {
+            return Err(format!("Ошибка выбора файла ({error})").into());
+        }
+        return Ok(None);
+    }
+    let len = path.iter().position(|&n| n == 0).unwrap_or(path.len());
+    Ok(Some(std::ffi::OsString::from_wide(&path[..len]).into()))
+}
+#[test]
+#[ignore = "requires full model ZIP"]
+fn full_import() -> Res<()> {
+    let temp = std::env::current_dir()?.join(".tools/full-test");
+    std::env::set_var("LOCALAPPDATA", &temp);
+    let (tx, _) = mpsc::channel();
+    let stop = AtomicBool::new(false);
+    install_zip(SPK, Path::new(".tools/vosk-model-spk-0.4.zip"), &tx, &stop)?;
+    install_zip(1, Path::new("vosk-model-ru-0.42.zip"), &tx, &stop)?;
+    assert!(installed(1) && installed(SPK));
+    Ok(())
 }

@@ -7,3 +7,5 @@ target/
 *.part
 .env
 /AveRec-Offline-RU.msi
+/vosk-model-ru-0.42.zip
+/AveRec-Full-RU/

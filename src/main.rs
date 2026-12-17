@@ -116,7 +116,8 @@ fn main() {
     std::env::set_var("OPENBLAS_NUM_THREADS", "1");
     let _ = fs::create_dir_all(records());
     let _ = fs::create_dir_all(models());
-    if std::env::args().nth(1).as_deref() == Some("--check")
+    let check = std::env::args().nth(1);
+    if matches!(check.as_deref(), Some("--check" | "--check-full"))
         && std::path::Path::new(".tools/voice.wav").exists()
     {
         let (tx, rx) = mpsc::channel();
@@ -124,7 +125,11 @@ fn main() {
         writeln!(f, "Devices: {}", audio::devices().len() - 1).unwrap();
         let res = audio::run(
             u32::MAX,
-            Some(0),
+            Some(if check.as_deref() == Some("--check-full") {
+                1
+            } else {
+                0
+            }),
             0.55,
             tx,
             Arc::new(false.into()),

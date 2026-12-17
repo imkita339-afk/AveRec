@@ -144,6 +144,9 @@ impl App {
             .sum()
     }
     fn begin(&mut self, download_only: bool) {
+        self.begin_with_zip(download_only, None)
+    }
+    fn begin_with_zip(&mut self, download_only: bool, zip: Option<(usize, PathBuf)>) {
         self.notice.clear();
         self.exported = None;
         self.status.clear();
@@ -160,7 +163,15 @@ impl App {
         };
         let _ = fs::write(root().join("model"), id.to_string());
         thread::spawn(move || {
-            let result = if download_only {
+            let result = if let Some((i, path)) = zip {
+                models::install_zip(i, &path, &tx, &stop).and_then(|_| {
+                    let speaker = path.with_file_name(format!("{}.zip", MODELS[SPK].0));
+                    if !installed(SPK) && speaker.is_file() {
+                        models::install_zip(SPK, &speaker, &tx, &stop)?;
+                    }
+                    Ok(())
+                })
+            } else if download_only {
                 download(SPK, &tx, &stop).and_then(|_| download(id, &tx, &stop))
             } else {
                 audio::run(d, (id != SPK).then_some(id), th, tx.clone(), stop, None)
@@ -651,6 +662,16 @@ impl App {
             });
             ui.add_space(if h<420.{1.}else{8.});
             ui.separator();
+            if self.missing()>0 && self.state==State::Idle{
+                let target=if installed(self.model){SPK}else{self.model};
+                if ui.add_enabled(!self.update_visible&&self.selection.is_none(),btn("Установить из ZIP…",ui.available_width(),36.,BG,VIOLET)).on_hover_text(format!("{}.zip",MODELS[target].0)).clicked(){
+                    match models::pick_zip(target){
+                        Ok(Some(path))=>self.begin_with_zip(true,Some((target,path))),
+                        Err(e)=>self.notice=e.to_string(),
+                        Ok(None)=>{}
+                    }
+                }
+            }
             ui.label(label(if self.model==1{"Полной модели нужно несколько ГБ оперативной памяти."}else if self.model==SPK{"Сохраняется только звук."}else{"Аудио и текст сохраняются на этом компьютере."},14.,MUTED));
         });
     }
@@ -751,7 +772,7 @@ impl App {
                     } else if self.missing() > 0 {
                         (
                             "Скачайте модель один раз",
-                            "Или положите ZIP моделей в папку «Мои записи».",
+                            "Или выберите «Установить из ZIP…» в параметрах.",
                         )
                     } else if self.state == State::Live {
                         ("Слушаю…", "Говорите в выбранный микрофон.")
