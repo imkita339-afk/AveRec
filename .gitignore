@@ -6,3 +6,4 @@ target/
 *.wav
 *.part
 .env
+/AveRec-Offline-RU.msi

@@ -97,8 +97,7 @@ impl Engine {
                 start: 0,
                 count: 0,
             };
-            let path =
-                |i: usize| CString::new(models().join(MODELS[i].0).to_string_lossy().as_bytes());
+            let path = |i: usize| CString::new(models::model_dir(i).to_string_lossy().as_bytes());
             e.model = open(path(id)?.as_ptr());
             if e.model.is_null() {
                 return Err("Не удалось открыть языковую модель".into());

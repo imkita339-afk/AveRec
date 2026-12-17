@@ -1,8 +1,10 @@
 #![windows_subsystem = "windows"]
 mod audio;
 mod export;
+mod models;
 mod speech;
 mod ui;
+use models::{download, installed};
 mod update;
 use std::{
     fs,
@@ -96,16 +98,6 @@ enum Event {
     Done(Result<(), String>),
     Progress(String),
 }
-fn installed(i: usize) -> bool {
-    models()
-        .join(MODELS[i].0)
-        .join(if i == SPK {
-            "final.ext.raw"
-        } else {
-            "am/final.mdl"
-        })
-        .is_file()
-}
 fn system(cmd: &str) -> Command {
     let mut c = Command::new(
         PathBuf::from(std::env::var_os("SystemRoot").unwrap())
@@ -114,79 +106,6 @@ fn system(cmd: &str) -> Command {
     );
     c.creation_flags(0x08000000);
     c
-}
-fn download(i: usize, tx: &Sender<Event>, stop: &AtomicBool) -> Res<()> {
-    if installed(i) {
-        return Ok(());
-    }
-    let (name, title, hash, size) = MODELS[i];
-    let dir = models();
-    let zip = dir.join(format!("{name}.part"));
-    let stage = dir.join(format!("tmp-{}", std::process::id()));
-    fs::create_dir_all(&stage)?;
-    let mut child = system("curl.exe")
-        .args([
-            "-q",
-            "--fail",
-            "--silent",
-            "--location",
-            "--proto",
-            "=https",
-            "--connect-timeout",
-            "15",
-            "--speed-limit",
-            "1024",
-            "--speed-time",
-            "45",
-            "--retry",
-            "2",
-            "-C",
-            "-",
-            "-o",
-        ])
-        .arg(&zip)
-        .arg(format!("https://alphacephei.com/vosk/models/{name}.zip"))
-        .spawn()?;
-    loop {
-        if stop.load(Ordering::Relaxed) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("Загрузка отменена".into());
-        }
-        if let Some(status) = child.try_wait()? {
-            if !status.success() {
-                return Err("Ошибка загрузки. Проверьте подключение и повторите.".into());
-            }
-            break;
-        }
-        let bytes = fs::metadata(&zip).map(|m| m.len()).unwrap_or_default();
-        let _ = tx.send(Event::Progress(format!(
-            "{title}   {}%",
-            bytes * 100 / size
-        )));
-        thread::sleep(Duration::from_millis(250));
-    }
-    let _ = tx.send(Event::Progress("Проверка и распаковка…".into()));
-    let mut ctx = md5::Context::new();
-    std::io::copy(&mut fs::File::open(&zip)?, &mut ctx)?;
-    if format!("{:x}", ctx.compute()) != hash {
-        fs::remove_file(zip)?;
-        return Err("Файл повреждён. Повторите загрузку.".into());
-    }
-    if !system("tar.exe")
-        .arg("-xf")
-        .arg(&zip)
-        .arg("-C")
-        .arg(&stage)
-        .status()?
-        .success()
-    {
-        return Err("Не удалось распаковать модель. Проверьте свободное место.".into());
-    }
-    fs::rename(stage.join(name), dir.join(name))?;
-    let _ = fs::remove_dir(stage);
-    fs::remove_file(zip)?;
-    Ok(())
 }
 fn main() {
     unsafe {
@@ -224,14 +143,4 @@ fn main() {
     if let Err(e) = ui::launch() {
         let _ = fs::write(root().join("error.log"), e.to_string());
     }
-}
-
-#[test]
-#[ignore = "requires network"]
-fn download_test() {
-    let temp = std::env::current_dir().unwrap().join(".tools/test-user");
-    std::env::set_var("LOCALAPPDATA", temp);
-    let (tx, _) = mpsc::channel();
-    download(SPK, &tx, &AtomicBool::new(false)).unwrap();
-    assert!(installed(SPK));
 }

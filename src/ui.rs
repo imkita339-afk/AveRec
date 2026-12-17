@@ -352,6 +352,14 @@ impl App {
             p.rect_filled(Rect::from_center_size(pos2(bx, y), vec2(w, h * 2.)), 3, col);
         }
         let title = match self.state {
+            State::Idle
+                if missing > 0
+                    && [SPK, self.model]
+                        .into_iter()
+                        .any(|i| !installed(i) && models::local_archive(i).is_file()) =>
+            {
+                "Установить".into()
+            }
             State::Idle if missing > 0 => format!("Скачать · {} МБ", missing.div_ceil(1000000)),
             State::Idle => "Начать запись".into(),
             State::Live => "Остановить".into(),
@@ -743,7 +751,7 @@ impl App {
                     } else if self.missing() > 0 {
                         (
                             "Скачайте модель один раз",
-                            "Затем можно работать без интернета.",
+                            "Или положите ZIP моделей в папку «Мои записи».",
                         )
                     } else if self.state == State::Live {
                         ("Слушаю…", "Говорите в выбранный микрофон.")
