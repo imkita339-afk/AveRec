@@ -63,7 +63,7 @@ fn identify(
 }
 
 impl Engine {
-    pub fn new(id: usize) -> Res<Self> {
+    pub fn new(id: usize, fast: bool) -> Res<Self> {
         unsafe {
             let dll = Library::new(std::env::current_exe()?.with_file_name("libvosk.dll"))?;
             macro_rules! sym {
@@ -97,7 +97,13 @@ impl Engine {
                 start: 0,
                 count: 0,
             };
-            let path = |i: usize| CString::new(models::model_dir(i).to_string_lossy().as_bytes());
+            let path = |i: usize| -> Res<CString> {
+                Ok(CString::new(
+                    models::recognizer_dir(i, fast)?
+                        .to_string_lossy()
+                        .as_bytes(),
+                )?)
+            };
             e.model = open(path(id)?.as_ptr());
             if e.model.is_null() {
                 return Err("Не удалось открыть языковую модель".into());

@@ -46,6 +46,7 @@ struct App {
     devices: Vec<(u32, String)>,
     device: usize,
     model: usize,
+    fast: bool,
     threshold: f32,
     rx: mpsc::Receiver<Event>,
     tx: Sender<Event>,
@@ -101,6 +102,7 @@ impl App {
             state: State::Idle,
             devices: audio::devices(),
             device: 0,
+            fast: fs::read_to_string(root().join("fast")).as_deref().ok() != Some("0"),
             model: fs::read_to_string(root().join("model"))
                 .ok()
                 .and_then(|s| s.parse().ok())
@@ -156,6 +158,7 @@ impl App {
         let id = self.model;
         let d = self.devices[self.device].0;
         let th = self.threshold;
+        let fast = self.fast;
         self.state = if download_only {
             State::Download
         } else {
@@ -174,7 +177,15 @@ impl App {
             } else if download_only {
                 download(SPK, &tx, &stop).and_then(|_| download(id, &tx, &stop))
             } else {
-                audio::run(d, (id != SPK).then_some(id), th, tx.clone(), stop, None)
+                audio::run(
+                    d,
+                    (id != SPK).then_some(id),
+                    fast,
+                    th,
+                    tx.clone(),
+                    stop,
+                    None,
+                )
             };
             let _ = tx.send(Event::Done(result.map_err(|e| e.to_string())));
         });
@@ -672,7 +683,14 @@ impl App {
                     }
                 }
             }
-            ui.label(label(if self.model==1{"Полной модели нужно несколько ГБ оперативной памяти."}else if self.model==SPK{"Сохраняется только звук."}else{"Аудио и текст сохраняются на этом компьютере."},14.,MUTED));
+            if self.model==1 {
+                if ui.add_enabled(self.state==State::Idle,Checkbox::new(&mut self.fast,label("Экономный режим",15.,INK))).on_hover_text("Большой словарь и основная модель сохраняются. Дополнительная нейросетевая обработка (RNNLM) отключена. Это ускоряет запуск, но может изменить точность.").changed(){
+                    let _=fs::write(root().join("fast"),if self.fast{"1"}else{"0"});
+                }
+                ui.label(label(if self.fast{"Без RNNLM. В тесте около 3 ГБ ОЗУ."}else{"С RNNLM. Запуск может занять несколько минут и более 6 ГБ памяти."},14.,MUTED));
+            }else{
+                ui.label(label(if self.model==SPK{"Сохраняется только звук."}else{"Аудио и текст сохраняются на этом компьютере."},14.,MUTED));
+            }
         });
     }
     fn transcript(&mut self, ui: &mut Ui) {

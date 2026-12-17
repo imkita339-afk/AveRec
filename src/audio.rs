@@ -153,6 +153,7 @@ impl Input {
 pub fn run(
     device: u32,
     model: Option<usize>,
+    fast: bool,
     threshold: f32,
     tx: Sender<Event>,
     stop: Arc<AtomicBool>,
@@ -169,7 +170,7 @@ pub fn run(
     let txt = base.with_extension("txt");
     let worker = thread::spawn(move || -> Result<(), String> {
         let Some(id) = model else { return Ok(()) };
-        let mut engine = speech::Engine::new(id).map_err(|e| e.to_string())?;
+        let mut engine = speech::Engine::new(id, fast).map_err(|e| e.to_string())?;
         let mut file = None;
         let _ = ready.send(());
         for chunk in recv.into_iter().chain(std::iter::once(vec![])) {

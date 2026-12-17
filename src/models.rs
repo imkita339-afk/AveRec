@@ -33,6 +33,32 @@ pub fn model_dir(i: usize) -> PathBuf {
 pub fn installed(i: usize) -> bool {
     valid_dir(i, &model_dir(i))
 }
+// Expose the same acoustic model, full graph and n-gram rescoring to Vosk
+// without loading the optional recurrent rescoring model. No data copies.
+pub fn recognizer_dir(i: usize, fast: bool) -> Res<PathBuf> {
+    let source = model_dir(i);
+    if i != 1 || !fast {
+        return Ok(source);
+    }
+    let view = source.join("averec-fast");
+    for folder in ["am", "conf", "graph", "graph/phones", "ivector", "rescore"] {
+        let target = view.join(folder);
+        fs::create_dir_all(&target)?;
+        for item in fs::read_dir(source.join(folder))? {
+            let item = item?;
+            if !item.file_type()?.is_file() {
+                continue;
+            }
+            let dest = target.join(item.file_name());
+            if let Err(e) = fs::hard_link(item.path(), &dest) {
+                if e.kind() != std::io::ErrorKind::AlreadyExists || !dest.is_file() {
+                    return Err(format!("Не удалось включить экономный режим ({e}). Нужна файловая система с поддержкой жёстких ссылок.").into());
+                }
+            }
+        }
+    }
+    Ok(view)
+}
 pub fn local_archive(i: usize) -> PathBuf {
     records().join(format!("{}.zip", MODELS[i].0))
 }
