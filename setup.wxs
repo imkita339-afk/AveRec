@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
- <Product Id="*" Name="AveRec" Version="1.2.0" Manufacturer="AveRec" Language="1049" Codepage="1251" UpgradeCode="D44E92C9-9926-433B-AC6C-AC5C929FC82A">
+ <Product Id="*" Name="AveRec" Version="1.3.0" Manufacturer="AveRec" Language="1049" Codepage="1251" UpgradeCode="D44E92C9-9926-433B-AC6C-AC5C929FC82A">
   <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" InstallPrivileges="limited" Platform="x64" SummaryCodepage="1251"/>
   <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="Уже установлена более новая версия AveRec."/>
   <MediaTemplate EmbedCab="yes" CompressionLevel="high"/>
@@ -14,14 +14,14 @@
      <Directory Id="INSTALLDIR" Name="bin">
       <Component Id="Files" Guid="825495E0-C563-400F-A1CC-DC1BF56BBAE4" Win64="yes">
        <RegistryValue Root="HKCU" Key="Software\AveRec" Name="Installed" Type="integer" Value="1" KeyPath="yes"/>
-       <File Id="Exe" Source="target\release\averec.exe" Name="AveRec.exe">
+       <File Id="Exe" Source="target\release\averec-desktop.exe" Name="AveRec.exe">
         <Shortcut Id="DesktopLink" Directory="DesktopFolder" Name="AveRec" WorkingDirectory="INSTALLDIR" Icon="AveRec.ico"/>
         <Shortcut Id="StartLink" Directory="ProgramMenuFolder" Name="AveRec" WorkingDirectory="INSTALLDIR" Icon="AveRec.ico"/>
        </File>
-       <File Source="target\release\libvosk.dll"/>
-       <File Source="target\release\libstdc++-6.dll"/>
-       <File Source="target\release\libgcc_s_seh-1.dll"/>
-       <File Source="target\release\libwinpthread-1.dll"/>
+       <File Source="target\package\libvosk.dll"/>
+       <File Source="target\package\libstdc++-6.dll"/>
+       <File Source="target\package\libgcc_s_seh-1.dll"/>
+       <File Source="target\package\libwinpthread-1.dll"/>
        <File Source="NOTICE.txt"/>
        <RemoveFolder Id="RemoveBin" Directory="INSTALLDIR" On="uninstall"/>
        <RemoveFolder Id="RemoveRoot" Directory="AppRoot" On="uninstall"/>

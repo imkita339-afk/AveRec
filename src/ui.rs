@@ -39,6 +39,7 @@ enum State {
     Live,
     Stopping,
     Export,
+    Updating,
 }
 struct App {
     state: State,
@@ -58,6 +59,9 @@ struct App {
     wave: [f32; 72],
     close: bool,
     preview: bool,
+    update_visible: bool,
+    update_plan: Option<update::Plan>,
+    update_message: String,
     selection: Option<export::Selection>,
     last: Option<PathBuf>,
     exported: Option<Vec<PathBuf>>,
@@ -123,6 +127,9 @@ impl App {
             selection: None,
             last: None,
             exported: None,
+            update_visible: false,
+            update_plan: None,
+            update_message: String::new(),
             preview: std::env::args().nth(1).as_deref() == Some("--preview"),
         }
     }
@@ -174,6 +181,34 @@ impl App {
                         ctx.send_viewport_cmd(ViewportCommand::Close)
                     }
                 }
+                Event::Checked(result) => {
+                    self.state = State::Idle;
+                    match result {
+                        Ok(Some(plan)) => {
+                            self.update_message = format!("Доступна версия {}", plan.version);
+                            self.update_plan = Some(plan);
+                        }
+                        Ok(None) => self.update_message = "У вас последняя версия AveRec.".into(),
+                        Err(msg) => self.update_message = msg,
+                    }
+                    if self.stop.load(Ordering::Relaxed) {
+                        self.update_visible = false
+                    }
+                    if self.close {
+                        ctx.send_viewport_cmd(ViewportCommand::Close)
+                    }
+                }
+                Event::Updated(result) => {
+                    self.state = State::Idle;
+                    if let Err(e) = result {
+                        self.update_message = e;
+                    } else {
+                        self.close = true
+                    }
+                    if self.close {
+                        ctx.send_viewport_cmd(ViewportCommand::Close)
+                    }
+                }
                 Event::Started(path) => {
                     self.last = Some(path);
                     self.lines.clear();
@@ -197,6 +232,7 @@ impl App {
                     self.wave[71] = p.sqrt()
                 }
                 Event::Notice(t) => self.notice = t,
+                Event::Progress(t) if self.state == State::Updating => self.update_message = t,
                 Event::Progress(t) => self.status = t,
                 Event::Finishing => self.state = State::Stopping,
                 Event::Done(r) => {
@@ -238,7 +274,7 @@ impl App {
     fn action(&mut self) {
         match self.state {
             State::Idle => self.begin(self.missing() > 0),
-            State::Stopping | State::Export => {}
+            State::Stopping | State::Export | State::Updating => {}
             _ => {
                 self.stop.store(true, Ordering::Relaxed);
                 if self.state != State::Download {
@@ -256,6 +292,7 @@ impl App {
             State::Idle if !self.status.is_empty() => &self.status,
             State::Idle => "Готово к записи",
             State::Live => "Идёт запись",
+            State::Updating => "Обновление…",
             State::Loading => "Запуск модели…",
             State::Stopping | State::Export => "Сохранение…",
             State::Download if self.status.is_empty() => "Загрузка…",
@@ -362,14 +399,122 @@ impl App {
                 C::from_rgb(185, 192, 220),
             );
         }
-        if self.selection.is_none() && resp.clicked()
+        if self.selection.is_none() && !self.update_visible && resp.clicked()
             || (self.selection.is_none()
+                && !self.update_visible
                 && symbol
                 && ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::R)))
         {
             self.action()
         }
     }
+    fn check_updates(&mut self) {
+        self.update_visible = true;
+        self.update_plan = None;
+        self.update_message = "Проверяю версию на GitHub…".into();
+        self.state = State::Updating;
+        self.stop = Arc::new(false.into());
+        let stop = self.stop.clone();
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let result = std::env::current_exe()
+                .map_err(|e| e.to_string())
+                .and_then(|path| {
+                    update::check(&path, Some(env!("CARGO_PKG_VERSION")), &stop)
+                        .map_err(|e| e.to_string())
+                });
+            let _ = tx.send(Event::Checked(result));
+        });
+    }
+    fn update_dialog(&mut self, ctx: &Context) {
+        if !self.update_visible {
+            return;
+        }
+        let mut start = false;
+        let mut dismiss = false;
+        let busy = self.state == State::Updating;
+        let dialog = Modal::new(Id::new("app-update"))
+            .frame(card(WHITE))
+            .show(ctx, |ui| {
+                ui.set_width(408.);
+                ui.label(label("Обновление AveRec", 22., INK).strong());
+                ui.label(label(
+                    format!("Установлена версия {}", env!("CARGO_PKG_VERSION")),
+                    14.,
+                    MUTED,
+                ));
+                ui.separator();
+                ui.label(label(&self.update_message, 16., INK));
+                if let Some(plan) = &self.update_plan {
+                    let desc = if plan.partial {
+                        "Изменённые фрагменты"
+                    } else {
+                        "Обновлённый файл приложения"
+                    };
+                    ui.label(label(
+                        format!("{desc} · {:.2} МБ", plan.bytes as f32 / 1e6),
+                        15.,
+                        VIOLET,
+                    ));
+                    ui.label(label(
+                        "Программа перезапустится. Модели и записи останутся на компьютере.",
+                        14.,
+                        MUTED,
+                    ));
+                }
+                ui.add_space(6.);
+                ui.horizontal(|ui| {
+                    dismiss = ui
+                        .add(btn(
+                            if busy {
+                                "Отменить"
+                            } else {
+                                "Закрыть"
+                            },
+                            119.,
+                            40.,
+                            BG,
+                            INK,
+                        ))
+                        .clicked();
+                    if self.update_plan.is_some() {
+                        start = ui
+                            .add(btn("Обновить и перезапустить", 270., 40., VIOLET, WHITE))
+                            .clicked();
+                    }
+                });
+            });
+        if dismiss || dialog.should_close() {
+            if busy {
+                self.stop.store(true, Ordering::Relaxed)
+            } else {
+                self.update_visible = false;
+                self.update_plan = None;
+            }
+        } else if start {
+            let plan = self.update_plan.take().unwrap();
+            self.state = State::Updating;
+            self.update_message = "Загрузка…".into();
+            let tx = self.tx.clone();
+            let stop = self.stop.clone();
+            thread::spawn(move || {
+                let result = std::env::current_exe()
+                    .map_err(|e| e.to_string())
+                    .and_then(|path| {
+                        update::install(&path, &plan, &stop, |n| {
+                            let _ = tx.send(Event::Progress(format!(
+                                "Загружено {}%   ·   {:.2} МБ",
+                                n * 100 / plan.bytes,
+                                plan.bytes as f32 / 1e6
+                            )));
+                        })
+                        .map_err(|e| e.to_string())
+                    });
+                let _ = tx.send(Event::Updated(result));
+            });
+        }
+    }
+
     fn save_dialog(&mut self, ctx: &Context) {
         let Some(selection) = self.selection.as_mut() else {
             return;
@@ -691,7 +836,16 @@ impl eframe::App for App {
                         if b.clicked() {
                             let _ = Command::new("explorer.exe").arg(records()).spawn();
                         }
-                        let ready = self.state == State::Idle && self.selection.is_none();
+                        let ready = self.state == State::Idle
+                            && self.selection.is_none()
+                            && !self.update_visible;
+                        if ui
+                            .add_enabled(ready, btn("Обновления", 117., 41., WHITE, VIOLET))
+                            .on_hover_text("Проверить обновления на GitHub")
+                            .clicked()
+                        {
+                            self.check_updates();
+                        }
                         if ui
                             .add_enabled(ready, btn("Сохранить как…", 157., 41., VIOLET, WHITE))
                             .on_hover_text("Сохранить копию аудио и текста · Ctrl+S")
@@ -758,6 +912,7 @@ impl eframe::App for App {
                     });
             });
         self.save_dialog(ctx);
+        self.update_dialog(ctx);
         if self.preview {
             ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()));
             for e in &ctx.input(|i| i.events.clone()) {

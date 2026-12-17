@@ -31,9 +31,11 @@ if($LASTEXITCODE){throw "windres failed"}
 $env:CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$HOME=/build"
 cargo build --locked --release
 if($LASTEXITCODE){throw "cargo failed"}
+New-Item -ItemType Directory -Force target/package | Out-Null
+Copy-Item target/release/upgrade.exe AveRec-Update.exe -Force
 Get-ChildItem .tools/vosk/*.dll | ForEach-Object {
     strip.exe --strip-debug $_.FullName
-    Copy-Item $_.FullName target/release -Force
+    Copy-Item $_.FullName target/package -Force
 }
 .tools/wix/candle.exe -nologo setup.wxs
 if($LASTEXITCODE){throw "candle failed"}

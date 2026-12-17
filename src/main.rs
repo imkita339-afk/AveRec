@@ -3,6 +3,7 @@ mod audio;
 mod export;
 mod speech;
 mod ui;
+mod update;
 use std::{
     fs,
     io::Write,
@@ -83,6 +84,8 @@ impl Line {
     }
 }
 enum Event {
+    Checked(Result<Option<update::Plan>, String>),
+    Updated(Result<(), String>),
     Started(PathBuf),
     Exported(Result<Vec<PathBuf>, String>),
     Level(usize, f32),
