@@ -207,7 +207,7 @@ pub fn run(
             sample_format: hound::SampleFormat::Int,
         },
     )?;
-    let _ = tx.send(Event::Started);
+    let _ = tx.send(Event::Started(base.with_extension("wav")));
     let mut samples = 0;
     let mut active = model.is_some();
     let mut consume = |b: &[i16]| -> Res<()> {

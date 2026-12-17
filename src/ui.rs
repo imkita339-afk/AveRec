@@ -38,6 +38,7 @@ enum State {
     Loading,
     Live,
     Stopping,
+    Export,
 }
 struct App {
     state: State,
@@ -57,6 +58,9 @@ struct App {
     wave: [f32; 72],
     close: bool,
     preview: bool,
+    selection: Option<export::Selection>,
+    last: Option<PathBuf>,
+    exported: Option<Vec<PathBuf>>,
     font_size: f32,
     copied_until: f64,
 }
@@ -116,6 +120,9 @@ impl App {
                 .filter(|v| (14.0..=30.0).contains(v))
                 .unwrap_or(18.),
             copied_until: 0.,
+            selection: None,
+            last: None,
+            exported: None,
             preview: std::env::args().nth(1).as_deref() == Some("--preview"),
         }
     }
@@ -131,6 +138,7 @@ impl App {
     }
     fn begin(&mut self, download_only: bool) {
         self.notice.clear();
+        self.exported = None;
         self.status.clear();
         self.stop = Arc::new(false.into());
         let stop = self.stop.clone();
@@ -156,7 +164,18 @@ impl App {
     fn consume(&mut self, ctx: &Context) {
         while let Ok(ev) = self.rx.try_recv() {
             match ev {
-                Event::Started => {
+                Event::Exported(r) => {
+                    self.state = State::Idle;
+                    match r {
+                        Ok(files) => self.exported = Some(files),
+                        Err(e) => self.notice = e,
+                    }
+                    if self.close {
+                        ctx.send_viewport_cmd(ViewportCommand::Close)
+                    }
+                }
+                Event::Started(path) => {
+                    self.last = Some(path);
                     self.lines.clear();
                     self.participants = 0;
                     self.draft.clear();
@@ -219,7 +238,7 @@ impl App {
     fn action(&mut self) {
         match self.state {
             State::Idle => self.begin(self.missing() > 0),
-            State::Stopping => {}
+            State::Stopping | State::Export => {}
             _ => {
                 self.stop.store(true, Ordering::Relaxed);
                 if self.state != State::Download {
@@ -238,7 +257,7 @@ impl App {
             State::Idle => "Готово к записи",
             State::Live => "Идёт запись",
             State::Loading => "Запуск модели…",
-            State::Stopping => "Сохранение…",
+            State::Stopping | State::Export => "Сохранение…",
             State::Download if self.status.is_empty() => "Загрузка…",
             State::Download => &self.status,
         };
@@ -299,7 +318,7 @@ impl App {
             State::Idle if missing > 0 => format!("Скачать · {} МБ", missing.div_ceil(1000000)),
             State::Idle => "Начать запись".into(),
             State::Live => "Остановить".into(),
-            State::Stopping => "Сохранение…".into(),
+            State::Stopping | State::Export => "Сохранение…".into(),
             _ => "Отменить".into(),
         };
         let center = pos2(r.right() - 122., y - 9.);
@@ -343,10 +362,108 @@ impl App {
                 C::from_rgb(185, 192, 220),
             );
         }
-        if resp.clicked() || (symbol && ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::R))) {
+        if self.selection.is_none() && resp.clicked()
+            || (self.selection.is_none()
+                && symbol
+                && ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::R)))
+        {
             self.action()
         }
     }
+    fn save_dialog(&mut self, ctx: &Context) {
+        let Some(selection) = self.selection.as_mut() else {
+            return;
+        };
+        let mut cancel = false;
+        let mut save = false;
+        let dialog = Modal::new(Id::new("save-dialog"))
+            .frame(card(WHITE))
+            .show(ctx, |ui| {
+                ui.set_width(405.);
+                ui.label(label("Сохранить как…", 23., INK).strong());
+                ui.label(label("Запись по дате и времени", 14., MUTED));
+                let display = |p: &std::path::Path| {
+                    p.file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned()
+                };
+                ComboBox::from_id_salt("saved-files")
+                    .width(ui.available_width())
+                    .truncate()
+                    .selected_text(display(selection.source()))
+                    .show_ui(ui, |ui| {
+                        for (i, p) in selection.files.iter().enumerate() {
+                            if ui
+                                .selectable_value(&mut selection.index, i, display(p))
+                                .changed()
+                            {
+                                selection.sound = true;
+                                selection.text = p.with_extension("txt").is_file();
+                            }
+                        }
+                    });
+                ui.add_space(4.);
+                ui.checkbox(&mut selection.sound, label("Аудиозапись · WAV", 16., INK));
+                let has_txt = selection.source().with_extension("txt").is_file();
+                if !has_txt {
+                    selection.text = false;
+                }
+                ui.add_enabled(
+                    has_txt,
+                    Checkbox::new(
+                        &mut selection.text,
+                        label("Расшифровка с участниками · TXT", 16., INK),
+                    ),
+                );
+                ui.label(label(
+                    if !has_txt {
+                        "Для этой записи нет сохранённой расшифровки."
+                    } else if selection.sound && selection.text {
+                        "Оба файла получат одно имя и разные расширения."
+                    } else {
+                        "Исходная запись останется в «Моих записях»."
+                    },
+                    14.,
+                    MUTED,
+                ));
+                ui.add_space(8.);
+                ui.horizontal(|ui| {
+                    cancel = ui.add(btn("Отмена", 122., 42., BG, INK)).clicked();
+                    save = ui
+                        .add_enabled(
+                            selection.sound || selection.text,
+                            btn("Выбрать имя и папку…", 270., 42., VIOLET, WHITE),
+                        )
+                        .clicked();
+                });
+            });
+        if cancel || dialog.should_close() {
+            self.selection = None;
+            return;
+        }
+        if save {
+            match selection.choose() {
+                Ok(Some(dest)) => {
+                    let source = self.selection.take().unwrap();
+                    let tx = self.tx.clone();
+                    self.state = State::Export;
+                    self.exported = None;
+                    thread::spawn(move || {
+                        let _ = tx.send(Event::Exported(
+                            source.save(dest).map_err(|e| e.to_string()),
+                        ));
+                    });
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    self.notice = e.to_string();
+                    self.selection = None;
+                }
+            }
+        }
+    }
+
     fn settings(&mut self, ui: &mut Ui) {
         let h = ui.available_height();
         card(WHITE).show(ui,|ui|{
@@ -368,7 +485,7 @@ impl App {
                 let names=[MODELS[0].1,MODELS[1].1,MODELS[2].1,"Только WAV"];
                 ComboBox::from_id_salt("model").width(width).truncate().selected_text(names[self.model]).show_ui(ui,|ui|{
                     for (i,s) in names.iter().enumerate(){
-                        if ui.selectable_value(&mut self.model,i,*s).changed(){self.status.clear();self.notice.clear();}
+                        if ui.selectable_value(&mut self.model,i,*s).changed(){self.status.clear();self.notice.clear();self.exported=None;}
                     }
                 });
                 ui.add_space(if h<420.{1.}else{8.});
@@ -574,10 +691,42 @@ impl eframe::App for App {
                         if b.clicked() {
                             let _ = Command::new("explorer.exe").arg(records()).spawn();
                         }
+                        let ready = self.state == State::Idle && self.selection.is_none();
+                        if ui
+                            .add_enabled(ready, btn("Сохранить как…", 157., 41., VIOLET, WHITE))
+                            .on_hover_text("Сохранить копию аудио и текста · Ctrl+S")
+                            .clicked()
+                            || (ready && ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::S)))
+                        {
+                            self.notice.clear();
+                            self.exported = None;
+                            match export::Selection::load(self.last.as_ref()) {
+                                Ok(s) => self.selection = Some(s),
+                                Err(e) => self.notice = e.to_string(),
+                            }
+                        }
                     });
                 });
                 ui.add_space(9.);
                 self.timer(ui);
+                if let Some(files) = &self.exported {
+                    ui.horizontal(|ui| {
+                        if ui.link("Открыть папку").clicked() {
+                            if let Some(folder) = files[0].parent() {
+                                let _ = Command::new("explorer.exe").arg(folder).spawn();
+                            }
+                        }
+                        let names = files
+                            .iter()
+                            .filter_map(|p| p.file_name())
+                            .map(|v| v.to_string_lossy())
+                            .collect::<Vec<_>>()
+                            .join("  •  ");
+                        ui.add(
+                            Label::new(label(format!("Сохранено   {names}"), 15., INK)).truncate(),
+                        );
+                    });
+                }
                 if !self.notice.is_empty() {
                     ui.label(label(&self.notice, 15., C::from_rgb(176, 49, 71)));
                 }
@@ -608,6 +757,7 @@ impl eframe::App for App {
                         });
                     });
             });
+        self.save_dialog(ctx);
         if self.preview {
             ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()));
             for e in &ctx.input(|i| i.events.clone()) {

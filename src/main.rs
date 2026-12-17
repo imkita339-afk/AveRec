@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 mod audio;
+mod export;
 mod speech;
 mod ui;
 use std::{
@@ -82,7 +83,8 @@ impl Line {
     }
 }
 enum Event {
-    Started,
+    Started(PathBuf),
+    Exported(Result<Vec<PathBuf>, String>),
     Level(usize, f32),
     Draft(String),
     Line(Line),

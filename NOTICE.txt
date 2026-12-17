@@ -1,4 +1,4 @@
-AveRec 1.1 | Vosk API 0.3.45 (Alpha Cephei, Apache 2.0), Kaldi, Vosk models https://alphacephei.com/vosk/models/ | GCC runtime libraries (GPL with GCC Runtime Library Exception), MinGW-w64 winpthreads. Vosk binary distribution from https://pypi.org/project/vosk/0.3.45/ with debug symbols removed from runtime libraries.
+AveRec 1.2 | Vosk API 0.3.45 (Alpha Cephei, Apache 2.0), Kaldi, Vosk models https://alphacephei.com/vosk/models/ | GCC runtime libraries (GPL with GCC Runtime Library Exception), MinGW-w64 winpthreads. Vosk binary distribution from https://pypi.org/project/vosk/0.3.45/ with debug symbols removed from runtime libraries.
 
                                  Apache License
                            Version 2.0, January 2004
@@ -1479,4 +1479,3 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
-
