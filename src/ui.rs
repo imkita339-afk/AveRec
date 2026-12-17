@@ -38,6 +38,7 @@ enum State {
     Loading,
     Live,
     Stopping,
+    Processing,
     Export,
     Updating,
 }
@@ -47,6 +48,7 @@ struct App {
     device: usize,
     model: usize,
     fast: bool,
+    deferred: bool,
     threshold: f32,
     rx: mpsc::Receiver<Event>,
     tx: Sender<Event>,
@@ -103,6 +105,7 @@ impl App {
             devices: audio::devices(),
             device: 0,
             fast: fs::read_to_string(root().join("fast")).as_deref().ok() != Some("0"),
+            deferred: fs::read_to_string(root().join("timing")).as_deref().ok() == Some("after"),
             model: fs::read_to_string(root().join("model"))
                 .ok()
                 .and_then(|s| s.parse().ok())
@@ -159,6 +162,7 @@ impl App {
         let d = self.devices[self.device].0;
         let th = self.threshold;
         let fast = self.fast;
+        let deferred = self.deferred;
         self.state = if download_only {
             State::Download
         } else {
@@ -181,6 +185,7 @@ impl App {
                     d,
                     (id != SPK).then_some(id),
                     fast,
+                    deferred,
                     th,
                     tx.clone(),
                     stop,
@@ -257,6 +262,16 @@ impl App {
                 Event::Progress(t) if self.state == State::Updating => self.update_message = t,
                 Event::Progress(t) => self.status = t,
                 Event::Finishing => self.state = State::Stopping,
+                Event::Processing(progress) => {
+                    self.state = State::Processing;
+                    self.status = if self.stop.load(Ordering::Relaxed) {
+                        "Отмена…".into()
+                    } else {
+                        progress
+                            .map(|n| format!("Расшифровка · {n}%"))
+                            .unwrap_or_else(|| "Загрузка модели…".into())
+                    };
+                }
                 Event::Done(r) => {
                     self.status = if self.stop.load(Ordering::Relaxed)
                         && !self.close
@@ -266,6 +281,12 @@ impl App {
                         ""
                     } else if self.state == State::Download {
                         "Модель готова"
+                    } else if self.state == State::Processing {
+                        if self.lines.is_empty() {
+                            "Сохранено аудио"
+                        } else {
+                            "Запись сохранена"
+                        }
                     } else if self.state == State::Stopping {
                         "Запись сохранена"
                     } else {
@@ -289,7 +310,9 @@ impl App {
             if ctx.input(|i| i.viewport().close_requested()) {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 self.close = true;
-                self.stop.store(true, Ordering::Relaxed)
+                if self.state != State::Processing {
+                    self.stop.store(true, Ordering::Relaxed)
+                }
             }
         }
     }
@@ -297,6 +320,10 @@ impl App {
         match self.state {
             State::Idle => self.begin(self.missing() > 0),
             State::Stopping | State::Export | State::Updating => {}
+            State::Processing => {
+                self.stop.store(true, Ordering::Relaxed);
+                self.status = "Отмена…".into();
+            }
             _ => {
                 self.stop.store(true, Ordering::Relaxed);
                 if self.state != State::Download {
@@ -314,6 +341,8 @@ impl App {
             State::Idle if !self.status.is_empty() => &self.status,
             State::Idle => "Готово к записи",
             State::Live => "Идёт запись",
+            State::Processing => &self.status,
+            State::Loading if self.deferred || self.model == SPK => "Запуск записи…",
             State::Updating => "Обновление…",
             State::Loading => "Запуск модели…",
             State::Stopping | State::Export => "Сохранение…",
@@ -385,6 +414,7 @@ impl App {
             State::Idle if missing > 0 => format!("Скачать · {} МБ", missing.div_ceil(1000000)),
             State::Idle => "Начать запись".into(),
             State::Live => "Остановить".into(),
+            State::Processing => "Отменить текст".into(),
             State::Stopping | State::Export => "Сохранение…".into(),
             _ => "Отменить".into(),
         };
@@ -745,8 +775,49 @@ impl App {
                 });
             });
             ui.separator();
+            ui.add_enabled_ui(self.state == State::Idle && self.model != SPK, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(label("Режим", 14., MUTED));
+                    Frame::new()
+                        .fill(BG)
+                        .corner_radius(12)
+                        .inner_margin(3)
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 3.;
+                                for (after, text) in
+                                    [(false, "В прямом эфире"), (true, "После записи")]
+                                {
+                                    let active = self.deferred == after;
+                                    let b = btn(
+                                        text,
+                                        145.,
+                                        34.,
+                                        if active { VIOLET } else { BG },
+                                        if active { WHITE } else { INK },
+                                    );
+                                    if ui
+                                        .add(b)
+                                        .on_hover_cursor(CursorIcon::PointingHand)
+                                        .clicked()
+                                    {
+                                        self.deferred = after;
+                                        if fs::write(
+                                            root().join("timing"),
+                                            if after { "after" } else { "live" },
+                                        )
+                                        .is_err()
+                                        {
+                                            self.notice = "Не удалось запомнить режим.".into();
+                                        }
+                                    }
+                                }
+                            });
+                        });
+                });
+            });
             if self.lines.is_empty() && self.draft.is_empty() {
-                ui.add_space(((h - 224.) * 0.46).max(0.));
+                ui.add_space(((h - 277.) * 0.46).max(0.));
                 ui.vertical_centered(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(176., 102.), Sense::hover());
                     let p = ui.painter();
@@ -792,6 +863,18 @@ impl App {
                             "Скачайте модель один раз",
                             "Или выберите «Установить из ZIP…» в параметрах.",
                         )
+                    } else if self.state == State::Processing {
+                        (
+                            "Расшифровываю запись",
+                            "Звук уже сохранён. Готовые реплики появятся здесь.",
+                        )
+                    } else if self.deferred && self.state == State::Live {
+                        ("Идёт запись звука", "Расшифровка начнётся после остановки.")
+                    } else if self.deferred {
+                        (
+                            "Текст появится после записи",
+                            "Во время разговора модель не загружается.",
+                        )
                     } else if self.state == State::Live {
                         ("Слушаю…", "Говорите в выбранный микрофон.")
                     } else {
@@ -813,7 +896,7 @@ impl App {
                 ScrollArea::vertical()
                     .stick_to_bottom(true)
                     .auto_shrink([false, false])
-                    .max_height((h - 137.).max(60.))
+                    .max_height((h - 187.).max(60.))
                     .show(ui, |ui| {
                         for l in &self.lines {
                             let color = [

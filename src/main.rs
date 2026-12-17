@@ -95,6 +95,7 @@ enum Event {
     Line(Line),
     Notice(String),
     Finishing,
+    Processing(Option<usize>),
     Done(Result<(), String>),
     Progress(String),
 }
@@ -117,20 +118,28 @@ fn main() {
     let _ = fs::create_dir_all(records());
     let _ = fs::create_dir_all(models());
     let check = std::env::args().nth(1);
-    if matches!(check.as_deref(), Some("--check" | "--check-full"))
-        && std::path::Path::new(".tools/voice.wav").exists()
+    if matches!(
+        check.as_deref(),
+        Some("--check" | "--check-full" | "--check-after" | "--check-full-after")
+    ) && std::path::Path::new(".tools/voice.wav").exists()
     {
         let (tx, rx) = mpsc::channel();
         let mut f = fs::File::create(".tools/report.txt").unwrap();
         writeln!(f, "Devices: {}", audio::devices().len() - 1).unwrap();
         let res = audio::run(
             u32::MAX,
-            Some(if check.as_deref() == Some("--check-full") {
-                1
-            } else {
-                0
-            }),
+            Some(
+                if check
+                    .as_ref()
+                    .is_some_and(|s| s.starts_with("--check-full"))
+                {
+                    1
+                } else {
+                    0
+                },
+            ),
             true,
+            check.as_ref().is_some_and(|s| s.ends_with("-after")),
             0.55,
             tx,
             Arc::new(false.into()),
@@ -139,6 +148,8 @@ fn main() {
         writeln!(f, "{res:?}").unwrap();
         for event in rx {
             match event {
+                Event::Finishing => writeln!(f, "Capture ended").unwrap(),
+                Event::Processing(n) => writeln!(f, "Processing {n:?}").unwrap(),
                 Event::Line(l) => writeln!(f, "{}", l.format()).unwrap(),
                 Event::Draft(t) if !t.is_empty() => writeln!(f, "{t}").unwrap(),
                 _ => {}

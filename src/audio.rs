@@ -150,10 +150,85 @@ impl Input {
         Ok(())
     }
 }
+struct Transcript {
+    engine: speech::Engine,
+    file: Option<fs::File>,
+    path: PathBuf,
+    threshold: f32,
+}
+impl Transcript {
+    fn new(model: usize, fast: bool, threshold: f32, path: PathBuf) -> Res<Self> {
+        Ok(Self {
+            engine: speech::Engine::new(model, fast)?,
+            file: None,
+            path,
+            threshold,
+        })
+    }
+    fn feed(&mut self, chunk: &[i16], tx: &Sender<Event>, drafts: bool) -> Res<()> {
+        let Some(event) = self.engine.feed(chunk, self.threshold)? else {
+            return Ok(());
+        };
+        if let Event::Line(l) = &event {
+            if self.file.is_none() {
+                self.file = Some(fs::File::create(&self.path)?);
+            }
+            writeln!(self.file.as_mut().unwrap(), "{}", l.format())?;
+        } else if !drafts {
+            return Ok(());
+        }
+        let _ = tx.send(event);
+        Ok(())
+    }
+}
+fn after_recording(
+    base: &std::path::Path,
+    model: usize,
+    fast: bool,
+    threshold: f32,
+    tx: &Sender<Event>,
+    stop: &AtomicBool,
+) -> Res<()> {
+    stop.store(false, Ordering::Relaxed);
+    let _ = tx.send(Event::Processing(None));
+    let mut reader = hound::WavReader::open(base.with_extension("wav"))?;
+    let total = reader.len() as usize;
+    if total == 0 {
+        return Ok(());
+    }
+    let mut transcript = Transcript::new(model, fast, threshold, base.with_extension("txt"))?;
+    let mut samples = reader.samples::<i16>();
+    let mut chunk = [0i16; 1600];
+    let mut done = 0usize;
+    let mut percent = None;
+    while done < total {
+        if stop.load(Ordering::Relaxed) {
+            let _ = tx.send(Event::Notice(
+                "Расшифровка остановлена. Аудио и готовые реплики сохранены.".into(),
+            ));
+            return Ok(());
+        }
+        let progress = done * 100 / total;
+        if percent != Some(progress) {
+            percent = Some(progress);
+            let _ = tx.send(Event::Processing(percent));
+        }
+        let count = (total - done).min(chunk.len());
+        for sample in &mut chunk[..count] {
+            *sample = samples.next().ok_or("Неполный файл WAV")??;
+        }
+        transcript.feed(&chunk[..count], tx, false)?;
+        done += count;
+    }
+    transcript.feed(&[], tx, false)?;
+    let _ = tx.send(Event::Processing(Some(100)));
+    Ok(())
+}
 pub fn run(
     device: u32,
     model: Option<usize>,
     fast: bool,
+    deferred: bool,
     threshold: f32,
     tx: Sender<Event>,
     stop: Arc<AtomicBool>,
@@ -168,26 +243,20 @@ pub fn run(
         records().join(stamp())
     };
     let txt = base.with_extension("txt");
+    let live = model.filter(|_| !deferred);
     let worker = thread::spawn(move || -> Result<(), String> {
-        let Some(id) = model else { return Ok(()) };
-        let mut engine = speech::Engine::new(id, fast).map_err(|e| e.to_string())?;
-        let mut file = None;
+        let Some(id) = live else { return Ok(()) };
+        let mut transcript =
+            Transcript::new(id, fast, threshold, txt).map_err(|e| e.to_string())?;
         let _ = ready.send(());
         for chunk in recv.into_iter().chain(std::iter::once(vec![])) {
-            let Some(event) = engine.feed(&chunk, threshold).map_err(|e| e.to_string())? else {
-                continue;
-            };
-            if let Event::Line(l) = &event {
-                if file.is_none() {
-                    file = Some(fs::File::create(&txt).map_err(|e| e.to_string())?)
-                }
-                writeln!(file.as_mut().unwrap(), "{}", l.format()).map_err(|e| e.to_string())?
-            }
-            let _ = out.send(event);
+            transcript
+                .feed(&chunk, &out, true)
+                .map_err(|e| e.to_string())?;
         }
         Ok(())
     });
-    if model.is_some() && wait.recv().is_err() {
+    if live.is_some() && wait.recv().is_err() {
         worker.join().map_err(|_| "Ошибка Vosk")??;
         return Err("Нет распознавателя".into());
     }
@@ -210,7 +279,7 @@ pub fn run(
     )?;
     let _ = tx.send(Event::Started(base.with_extension("wav")));
     let mut samples = 0;
-    let mut active = model.is_some();
+    let mut active = live.is_some();
     let mut consume = |b: &[i16]| -> Res<()> {
         for &v in b {
             wav.write_sample(v)?
@@ -245,5 +314,9 @@ pub fn run(
     let _ = tx.send(Event::Finishing);
     wav.finalize()?;
     worker.join().map_err(|_| "Ошибка обработки")??;
+    if let Some(id) = model.filter(|_| deferred) {
+        after_recording(&base, id, fast, threshold, &tx, &stop)
+            .map_err(|e| format!("WAV сохранён. Ошибка расшифровки: {e}"))?;
+    }
     result
 }
