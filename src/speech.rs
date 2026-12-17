@@ -114,7 +114,7 @@ impl Engine {
             Ok(e)
         }
     }
-    pub fn feed(&mut self, buf: &[i16], threshold: f32) -> Res<Event> {
+    pub fn feed(&mut self, buf: &[i16], threshold: f32) -> Res<Option<Event>> {
         let last = buf.is_empty();
         let done = last
             || match unsafe { (self.accept)(self.rec, buf.as_ptr(), buf.len() as i32) } {
@@ -122,7 +122,11 @@ impl Engine {
                 1 => true,
                 _ => return Err("Ошибка обработки речи".into()),
             };
+        let previous = self.count;
         self.count += buf.len();
+        if !done && previous / 4800 == self.count / 4800 {
+            return Ok(None);
+        }
         let f = if last {
             self.end
         } else if done {
@@ -133,13 +137,15 @@ impl Engine {
         let v: serde_json::Value =
             unsafe { serde_json::from_slice(CStr::from_ptr(f(self.rec)).to_bytes())? };
         if !done {
-            return Ok(Event::Draft(v["partial"].as_str().unwrap_or("").into()));
+            return Ok(Some(Event::Draft(
+                v["partial"].as_str().unwrap_or("").into(),
+            )));
         }
         let start = self.start;
         self.start = self.count;
         let text = v["text"].as_str().unwrap_or("").to_string();
         if text.is_empty() {
-            return Ok(Event::Draft(String::new()));
+            return Ok(Some(Event::Draft(String::new())));
         }
         let x = serde_json::from_value(v["spk"].clone()).unwrap_or_default();
         let who = identify(
@@ -148,11 +154,11 @@ impl Engine {
             v["spk_frames"].as_u64().unwrap_or_default(),
             threshold,
         );
-        Ok(Event::Line(Line {
+        Ok(Some(Event::Line(Line {
             who,
             text,
             sec: start / 16000,
-        }))
+        })))
     }
 }
 impl Drop for Engine {

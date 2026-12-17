@@ -20,7 +20,19 @@ pub fn devices() -> Vec<(u32, String)> {
     list
 }
 const SIZE: u32 = size_of::<WAVEHDR>() as _;
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+#[link(name = "kernel32")]
+extern "system" {
+    fn CreateEventW(
+        attr: *const std::ffi::c_void,
+        manual: i32,
+        initial: i32,
+        name: *const u16,
+    ) -> HANDLE;
+    fn WaitForSingleObject(handle: HANDLE, milliseconds: u32) -> u32;
+}
 struct Input {
+    signal: HANDLE,
     handle: HWAVEIN,
     headers: Box<[WAVEHDR; 24]>,
     data: Vec<[i16; 1600]>,
@@ -36,6 +48,7 @@ impl Drop for Input {
                 }
                 waveInClose(self.handle);
             }
+            CloseHandle(self.signal);
         }
     }
 }
@@ -60,13 +73,25 @@ impl Input {
                 wBitsPerSample: 16,
                 cbSize: 0,
             };
+            let signal = CreateEventW(std::ptr::null(), 0, 0, std::ptr::null());
+            if signal.is_null() {
+                return Err(std::io::Error::last_os_error().into());
+            }
             let mut s = Self {
+                signal,
                 handle: std::ptr::null_mut(),
                 headers: Box::new(zeroed()),
                 data: vec![[0; 1600]; 24],
                 prepared: 0,
             };
-            check(waveInOpen(&mut s.handle, id, &fmt, 0, 0, 0))?;
+            check(waveInOpen(
+                &mut s.handle,
+                id,
+                &fmt,
+                signal as usize,
+                0,
+                0x50000,
+            ))?;
             for (h, b) in s.headers.iter_mut().zip(&mut s.data) {
                 h.lpData = b.as_mut_ptr().cast();
                 h.dwBufferLength = 3200;
@@ -100,7 +125,10 @@ impl Input {
                     if last.elapsed().as_secs() > 4 {
                         return Err("Микрофон перестал передавать звук".into());
                     }
-                    thread::sleep(Duration::from_millis(8));
+                    // CALLBACK_EVENT wakes us when a buffer is ready. Timeout also bounds stop latency.
+                    if WaitForSingleObject(self.signal, 120) == u32::MAX {
+                        return Err(std::io::Error::last_os_error().into());
+                    }
                     continue;
                 }
                 let n = std::ptr::addr_of!((*h).dwBytesRecorded).read_volatile() as usize / 2;
@@ -145,7 +173,9 @@ pub fn run(
         let mut file = None;
         let _ = ready.send(());
         for chunk in recv.into_iter().chain(std::iter::once(vec![])) {
-            let event = engine.feed(&chunk, threshold).map_err(|e| e.to_string())?;
+            let Some(event) = engine.feed(&chunk, threshold).map_err(|e| e.to_string())? else {
+                continue;
+            };
             if let Event::Line(l) = &event {
                 if file.is_none() {
                     file = Some(fs::File::create(&txt).map_err(|e| e.to_string())?)

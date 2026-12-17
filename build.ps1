@@ -1,6 +1,16 @@
 # Windows x64, Rust GNU 1.90+, MinGW binutils (as, dlltool, strip, windres).
 $ErrorActionPreference='Stop'
 Set-Location $PSScriptRoot
+# Limit child processes, including LLVM code generation, to two available CPUs.
+$process = [Diagnostics.Process]::GetCurrentProcess()
+$oldMask = $process.ProcessorAffinity.ToInt64()
+$oldPriority = $process.PriorityClass
+$oldFlags = $env:CARGO_ENCODED_RUSTFLAGS
+try {
+    $lowest = $oldMask -band (-$oldMask)
+    $rest = $oldMask -bxor $lowest
+    $process.ProcessorAffinity = [IntPtr]($lowest -bor ($rest -band (-$rest)))
+    $process.PriorityClass = 'BelowNormal'
 New-Item -ItemType Directory -Force .tools,.tools/wix | Out-Null
 if(Test-Path .tools/cargo/bin/rustc.exe){
     $env:CARGO_HOME="$PWD\.tools\cargo"
@@ -31,3 +41,8 @@ if($LASTEXITCODE){throw "candle failed"}
 if($LASTEXITCODE){throw "light failed"}
 Get-Item AveRec-Setup.msi
 
+} finally {
+    $process.ProcessorAffinity = [IntPtr]$oldMask
+    $process.PriorityClass = $oldPriority
+    $env:CARGO_ENCODED_RUSTFLAGS = $oldFlags
+}

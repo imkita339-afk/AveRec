@@ -49,6 +49,7 @@ struct App {
     tx: Sender<Event>,
     stop: Arc<AtomicBool>,
     lines: Vec<Line>,
+    participants: usize,
     draft: String,
     notice: String,
     status: String,
@@ -102,6 +103,7 @@ impl App {
             rx,
             stop: Arc::new(false.into()),
             lines: vec![],
+            participants: 0,
             draft: String::new(),
             notice: String::new(),
             status: String::new(),
@@ -156,6 +158,7 @@ impl App {
             match ev {
                 Event::Started => {
                     self.lines.clear();
+                    self.participants = 0;
                     self.draft.clear();
                     self.wave.fill(0.);
                     self.sec = 0;
@@ -166,6 +169,7 @@ impl App {
                 Event::Draft(t) => self.draft = t,
                 Event::Line(l) => {
                     self.draft.clear();
+                    self.participants = self.participants.max(l.who.unwrap_or(0));
                     self.lines.push(l)
                 }
                 Event::Level(s, p) => {
@@ -203,7 +207,8 @@ impl App {
             }
         }
         if self.state != State::Idle {
-            ctx.request_repaint_after(Duration::from_millis(50));
+            let interval = if self.state == State::Live { 100 } else { 250 };
+            ctx.request_repaint_after(Duration::from_millis(interval));
             if ctx.input(|i| i.viewport().close_requested()) {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 self.close = true;
@@ -347,7 +352,7 @@ impl App {
         card(WHITE).show(ui,|ui|{
             ui.set_min_size(vec2(ui.available_width(),h-40.));
             ui.horizontal(|ui|{ui.set_min_height(34.);ui.label(label("Параметры",21.,INK).strong());});
-            
+
             ui.separator();
             ui.add_enabled_ui(self.state==State::Idle,|ui|{
                 let width=ui.available_width();
@@ -490,7 +495,7 @@ impl App {
                     ui.label(label(sub, 15., MUTED));
                 });
             } else {
-                let count = self.lines.iter().filter_map(|l| l.who).max().unwrap_or(0);
+                let count = self.participants;
                 ui.label(label(
                     format!("Участников: {count}     •     Реплик: {}", self.lines.len()),
                     14.,
@@ -647,4 +652,3 @@ pub fn launch() -> eframe::Result<()> {
         Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx)))),
     )
 }
-
